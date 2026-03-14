@@ -107,4 +107,4 @@ The highest abstraction layer is where the project really shines: the render pas
 
 That is the point where Vulkan stops feeling like a pile of disconnected moving parts and starts feeling like a renderer with structure. Instead of thinking only about devices, command buffers, and synchronization, you can think in terms of rendering stages, inputs, outputs, and responsibilities.
 
-That is also the next step: in the following section, we will see this layer in action by showing how to create render passes.
+That is also the next step: in the following section, we will see this layer in action by showing how to create render passes. [Triangle to the Swapchain Tutorial](https://github.com/MerliMejia/Abstracto/wiki/Triangle-to-the-Swapchain-Tutorial)
