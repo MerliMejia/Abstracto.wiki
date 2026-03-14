@@ -563,7 +563,7 @@ cmake --build build
 ./build/Abstracto
 ```
 
-You should see:
+You should see the triangle animated in both the transform and the colors:
 
 <img width="1280" height="720" alt="image" src="https://github.com/user-attachments/assets/9d1b2bba-186a-4dac-b078-da9f2724b5fc" />
 
