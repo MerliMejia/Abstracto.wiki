@@ -357,6 +357,8 @@ You now have:
 - meshes become `RenderItem`s
 - `RenderItem.targetPass` routes a mesh to a specific pass
 
-## Full code example.
+## What's next?
 
-Check out the `tutorial-triangle-to-swapchain` branch.
+Check out the `tutorial-triangle-to-swapchain` branch for the full code example.
+
+Next: [Animated Triangle with a Pass‐Owned Uniform or Push Constant](https://github.com/MerliMejia/Abstracto/wiki/Animated-Triangle-with-a-Pass%E2%80%90Owned-Uniform-or-Push-Constant)
