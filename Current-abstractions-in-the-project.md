@@ -151,3 +151,16 @@ This layer provides the runtime inspection and interaction tools used to drive t
 - `DefaultDebugUI`
 
 This layer is project-specific tooling rather than renderer infrastructure. It exposes material editing, camera control, output switching, tonemap controls, light tuning, and image-based-lighting bake controls on top of the rendering stack.
+
+#### How to use them?
+- If you only want the minimal app skeleton, you can use `AppWindow`, `BackendConfig`, and `VulkanBackend` to get a window, swapchain lifecycle, and frame flow up and running.
+- If you want maximum control over Vulkan setup and frame orchestration, you can work directly with `InstanceContext`, `SurfaceContext`, `DeviceContext`, `SwapchainContext`, `CommandContext`, and `FrameSync`.
+- If you want to manage geometry yourself, you can build directly on `Mesh`, `TypedMesh<T>`, `ImportedGeometryMesh`, `ObjMesh`, `ObjGeometryMesh`, or `FullscreenMesh`.
+- If you want model-loading support without committing to the full renderer stack, you can use `ModelAsset`, `ObjModelAsset`, `GltfModelAsset`, and `RenderableModel`.
+- If you want to manage materials and GPU resource binding yourself, you can work with `DescriptorBindings`, `FrameGeometryUniforms`, `ModelMaterialSet`, `Texture`, `FloatTexture2D`, `CubemapTexture`, and `Sampler`.
+- If you want image-based lighting support, you can use `ImageBasedLighting`, `ImageBasedLightingBaker`, and the related bake/configuration data types directly.
+- If you want reusable rendering infrastructure, you can extend `RenderPass`, `RasterRenderPass`, `SceneRenderPass`, `FullscreenRenderPass`, or `UniformSceneRenderPass<TUniform, TPush>`.
+- If you want reusable per-pass data management, you can compose passes with `PassUniformSet<T>`, `PassImageSet`, `SampledImageResource`, `PipelineSpec`, and the attachment and descriptor binding specs.
+- If you want to assemble a renderer from multiple passes, you can use `PassRenderer` to initialize, recreate, and record them in sequence.
+- If you want project-specific rendering features without writing new pass types from scratch, you can use `GeometryPass`, `LightPass`, `PbrPass`, `TonemapPass`, `DebugPass`, and `ImGuiPass` directly.
+- If you want runtime inspection and tuning tools on top of the renderer, you can use `DefaultDebugUI`, `DefaultDebugCameraController`, and the related debug UI settings and callbacks.
