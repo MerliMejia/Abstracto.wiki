@@ -606,3 +606,5 @@ It only does two things:
 2. call `trianglePass->setElapsedTime(...)`
 
 That is the high-level API value here.
+
+Next: [Fullscreen Post‐Process over a Source Pass](https://github.com/MerliMejia/Abstracto/wiki/Fullscreen-Post%E2%80%90Process-over-a-Source-Pass)
