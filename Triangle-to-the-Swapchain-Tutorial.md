@@ -356,3 +356,7 @@ You now have:
 - a pass decides where it renders
 - meshes become `RenderItem`s
 - `RenderItem.targetPass` routes a mesh to a specific pass
+
+## Full code example.
+
+Check out the `tutorial-triangle-to-swapchain` branch.
