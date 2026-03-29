@@ -1,265 +1,187 @@
-This tutorial starts from branch `tutorial-animated-triangle-to-swapchain`.
+# Editing Fullscreen Post‐Process over a Source Pass
 
-We already have:
+This tutorial shows the next high-level rendering abstraction after a basic scene pass:
 
-- an animated `TrianglePass`
-- one triangle mesh
-- one `PassRenderer`
-- direct rendering to the swapchain
-
-Now we want the next high-level rendering abstraction:
-
-- a `FullscreenRenderPass`
 - one source pass that renders to an offscreen sampled image
-- one fullscreen pass that samples that image and presents to the swapchain
+- one `FullscreenRenderPass` that samples that image
+- final presentation to the swapchain
 
-To keep the example small, the fullscreen effect will be intentionally simple:
+To keep the example small, the fullscreen effect will do only two things:
 
 - grayscale conversion
 - a UV-based color gradient
-
-That is enough to teach the pass model without pulling in HDR, PBR, tone mapping, or material systems.
 
 ## Goal
 
 By the end, you will have:
 
-- the existing `TrianglePass`, reused as the source pass
-- a new `PostProcessPass` derived from `FullscreenRenderPass`
-- a fullscreen quad mesh
-- two render passes recorded in order every frame
+1. a source pass derived from `SceneRenderPass`
+2. an offscreen color attachment that can be sampled by another pass
+3. a fullscreen pass derived from `FullscreenRenderPass`
+4. a simple post-process that samples the first pass and presents to the swapchain
 
 ## Files You Will Touch
 
-- `assets/shaders/post_process_pass.slang`
-- `CMakeLists.txt`
-- `src/main.cpp`
+- `resources/shaders/offscreen_triangle_pass.slang`
+- `resources/shaders/fullscreen_effect_pass.slang`
+- `apps/module_examples/renderer/main.cpp`
 
-## What Changes from the Previous Tutorial
+## Step 1: Understand the two-pass structure
 
-We are keeping:
+This tutorial uses two passes.
 
-- the animated triangle shader
-- the animated triangle pass class
-- the time update flow
-- the triangle mesh and render item
+### Pass 1: source pass
 
-We are changing:
+This pass:
 
-- `TrianglePass` so it renders to an offscreen sampled color attachment instead of the swapchain
-- the renderer setup so it runs two passes
-- the render item list so it includes a fullscreen quad
+- draws a triangle
+- renders into an offscreen color image
+- marks that image as sampled
 
-## Why This Tutorial Matters
+### Pass 2: fullscreen effect pass
 
-`UniformSceneRenderPass` taught pass-owned data.
+This pass:
 
-`FullscreenRenderPass` teaches a different idea:
+- samples the offscreen image from pass 1
+- draws a fullscreen quad
+- writes the final result to the swapchain
 
-- a pass can consume the output of another pass
-- the fullscreen pass still participates in the same `PassRenderer` flow
-- a fullscreen effect is still just a render pass plus a routed `RenderItem`
+So the flow is:
 
-That is one of the renderer's main top-level patterns.
+1. triangle into offscreen texture
+2. fullscreen quad samples that texture
+3. fullscreen quad presents to the swapchain
 
-## Step 1: Add a Fullscreen Shader
+## Step 2: Create the source-pass shader
 
-Create `assets/shaders/post_process_pass.slang`:
+Create `resources/shaders/offscreen_triangle_pass.slang`:
 
 ```slang
 struct VSInput {
-    [[vk::location(0)]] float3 position;
-    [[vk::location(1)]] float2 uv;
+  [[vk::location(0)]] float3 pos;
+  [[vk::location(1)]] float3 color;
+  [[vk::location(2)]] float2 texCoord;
 };
 
 struct VSOutput {
-    float4 position : SV_Position;
-    [[vk::location(0)]] float2 uv;
+  float4 position : SV_Position;
+  [[vk::location(0)]] float3 color;
 };
-
-[[vk::binding(0, 0)]]
-Sampler2D sourceColor;
 
 [shader("vertex")]
 VSOutput vertMain(VSInput input) {
-    VSOutput output;
-    output.position = float4(input.position, 1.0);
-    output.uv = input.uv;
-    return output;
+  VSOutput output;
+  output.position = float4(input.pos, 1.0);
+  output.color = input.color;
+  return output;
 }
 
 [shader("fragment")]
 float4 fragMain(VSOutput input) : SV_Target {
-    float3 source = sourceColor.Sample(input.uv).rgb;
-
-    float luminance = dot(source, float3(0.299, 0.587, 0.114));
-    float3 grayscale = luminance.xxx;
-
-    float3 gradient = float3(input.uv.x, input.uv.y, 1.0 - input.uv.x);
-    float3 finalColor = lerp(grayscale, gradient, 0.25);
-
-    return float4(finalColor, 1.0);
+  return float4(input.color, 1.0);
 }
 ```
 
-## What This Shader Does
+This shader is intentionally simple. It just draws the triangle colors into the offscreen image.
 
-The vertex stage:
+## Step 3: Create the fullscreen-effect shader
 
-- passes fullscreen positions through directly
-- forwards UVs to the fragment shader
+Create `resources/shaders/fullscreen_effect_pass.slang`:
 
-The fragment stage:
+```slang
+struct VSInput {
+  [[vk::location(0)]] float2 pos;
+  [[vk::location(1)]] float2 uv;
+};
 
-- samples the source pass color
-- converts it to grayscale
-- mixes in a UV gradient
+struct VSOutput {
+  float4 position : SV_Position;
+  [[vk::location(0)]] float2 uv;
+};
 
-This is deliberately minimal. The point is to teach source-pass sampling, not complicated image processing.
+[[vk::binding(0, 0)]]
+Texture2D sourceImage;
 
-## Step 2: Add the Shader to CMake
+[[vk::binding(0, 0)]]
+SamplerState sourceSampler;
 
-In `CMakeLists.txt`, add the new shader to `ABSTRACTO_SLANG_SOURCES`:
+[shader("vertex")]
+VSOutput vertMain(VSInput input) {
+  VSOutput output;
+  output.position = float4(input.pos, 0.0, 1.0);
+  output.uv = input.uv;
+  return output;
+}
 
-```cmake
-${ABSTRACTO_SHADER_DIR}/post_process_pass.slang
+[shader("fragment")]
+float4 fragMain(VSOutput input) : SV_Target {
+  float3 sourceColor = sourceImage.Sample(sourceSampler, input.uv).rgb;
+
+  float grayscale = dot(sourceColor, float3(0.299, 0.587, 0.114));
+  float3 gray = float3(grayscale, grayscale, grayscale);
+
+  float3 gradient = float3(input.uv.x, input.uv.y, 1.0 - input.uv.x);
+
+  float3 finalColor = lerp(gray, gradient, 0.35);
+  return float4(finalColor, 1.0);
+}
 ```
 
-Example:
+This shader does exactly the two effects we wanted:
 
-```cmake
-set(ABSTRACTO_SLANG_SOURCES
-  ${ABSTRACTO_SHADER_DIR}/test_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/debug_gbuffer_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/geometry_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/light_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/pbr_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/tonemap_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/solid_transform_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/texture_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/debug_present_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/triangle_pass.slang
-  ${ABSTRACTO_SHADER_DIR}/post_process_pass.slang
-)
-```
+- convert the source image to grayscale
+- blend that grayscale result with a UV-based gradient
 
-This allows CMake to generate:
+## Step 4: Replace the example entry point
 
-```text
-assets/shaders/post_process_pass.spv
-```
-
-## Step 3: Change `TrianglePass` to Render Offscreen
-
-Right now, `TrianglePass` presents directly to the swapchain.
-
-That will not work for a post-process chain, because the fullscreen pass needs a sampled texture input.
-
-So we will keep the same pass class, but change its attachment config from:
-
-- swapchain output
-
-to:
-
-- sampled offscreen color output
-
-In `src/main.cpp`, update the `TrianglePass` constructor to this:
+Replace `apps/module_examples/renderer/main.cpp` with this:
 
 ```cpp
-class TrianglePass
-    : public UniformSceneRenderPass<TriangleUniformData,
-                                    TrianglePushConstant> {
+#include "renderer/backend/AppWindow.h"
+#include "renderer/backend/BackendConfig.h"
+#include "renderer/backend/CommandContext.h"
+#include "renderer/backend/DeviceContext.h"
+#include "renderer/backend/SwapchainContext.h"
+#include "renderer/backend/VulkanBackend.h"
+#include "renderer/core/FullscreenRenderPass.h"
+#include "renderer/core/PassRenderer.h"
+#include "renderer/core/PipelineSpec.h"
+#include "renderer/core/SceneRenderPass.h"
+#include "renderer/resources/Mesh.h"
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <memory>
+#include <vector>
+
+namespace {
+
+constexpr int WINDOW_WIDTH = 1280;
+constexpr int WINDOW_HEIGHT = 720;
+constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
+
+class OffscreenTrianglePass : public SceneRenderPass {
 public:
-  TrianglePass(PipelineSpec spec, uint32_t framesInFlight)
-      : UniformSceneRenderPass(
-            std::move(spec), framesInFlight,
+  explicit OffscreenTrianglePass(PipelineSpec spec)
+      : SceneRenderPass(
+            std::move(spec),
             RasterPassAttachmentConfig{
                 .useColorAttachment = true,
                 .useDepthAttachment = false,
                 .useMsaaColorAttachment = false,
                 .resolveToSwapchain = false,
                 .useSwapchainColorAttachment = false,
-                .colorAttachments = {{
-                    .name = "triangleColor",
-                    .format = RasterAttachmentFormat::RGBA8,
-                    .sampled = true,
-                    .clearColor = {0.08f, 0.08f, 0.10f, 1.0f},
-                }},
+                .colorAttachments = {{.name = "sceneColor",
+                                      .format = RasterAttachmentFormat::RGBA8,
+                                      .sampled = true,
+                                      .clearColor = {0.05f, 0.05f, 0.08f, 1.0f}}},
             }) {}
-
-  void setElapsedTime(float seconds) { elapsedTimeSeconds = seconds; }
-
-protected:
-  TriangleUniformData buildUniformData(uint32_t) const override {
-    const float angle = elapsedTimeSeconds;
-    const float scale = 0.85f + 0.15f * std::sin(elapsedTimeSeconds * 2.0f);
-
-    const glm::mat4 rotation =
-        glm::rotate(glm::mat4(1.0f), angle, glm::vec3(0.0f, 0.0f, 1.0f));
-    const glm::mat4 transform =
-        glm::scale(rotation, glm::vec3(scale, scale, 1.0f));
-
-    return TriangleUniformData{
-        .transform = transform,
-    };
-  }
-
-  TrianglePushConstant buildPushConstantData(uint32_t) const override {
-    const float pulse =
-        0.6f + 0.4f * (0.5f + 0.5f * std::sin(elapsedTimeSeconds * 3.0f));
-
-    return TrianglePushConstant{
-        .tint = glm::vec4(1.0f, pulse, pulse, 1.0f),
-    };
-  }
-
-private:
-  float elapsedTimeSeconds = 0.0f;
 };
-```
 
-## Why This Change Is Required
-
-`FullscreenRenderPass` does not sample the swapchain directly.
-
-It samples a source pass through `sampledColorOutput(...)`.
-
-That means the source pass must expose:
-
-- an offscreen color attachment
-- marked as sampled
-
-That is why we changed:
-
-- `.useSwapchainColorAttachment = false`
-- `.colorAttachments = ...`
-- `.sampled = true`
-
-## Step 4: Add `FullscreenRenderPass`
-
-In `src/main.cpp`, add this include:
-
-```cpp
-#include "renderer/FullscreenRenderPass.h"
-```
-
-You should also add:
-
-```cpp
-#include <stdexcept>
-```
-
-because the fullscreen pass validates that it has a source pass before recording.
-
-## Step 5: Add a New `PostProcessPass`
-
-Below `TrianglePass`, add a new fullscreen pass:
-
-```cpp
-class PostProcessPass : public FullscreenRenderPass {
+class FullscreenEffectPass : public FullscreenRenderPass {
 public:
-  PostProcessPass(PipelineSpec spec, uint32_t framesInFlight,
-                  const RasterRenderPass *sourcePass = nullptr)
+  FullscreenEffectPass(PipelineSpec spec, uint32_t framesInFlight,
+                       const RasterRenderPass *sourcePass = nullptr)
       : FullscreenRenderPass(
             std::move(spec), framesInFlight,
             RasterPassAttachmentConfig{
@@ -268,7 +190,6 @@ public:
                 .useMsaaColorAttachment = false,
                 .resolveToSwapchain = false,
                 .useSwapchainColorAttachment = true,
-                .clearColor = {0.02f, 0.02f, 0.02f, 1.0f},
             }),
         sourcePassRef(sourcePass) {}
 
@@ -291,7 +212,9 @@ protected:
 
   std::vector<PassImageBinding>
   resolveImageBindings(const vk::raii::Sampler &sampler) const override {
-    validateSourcePass();
+    if (sourcePassRef == nullptr) {
+      throw std::runtime_error("FullscreenEffectPass requires a source pass");
+    }
 
     return {
         {.binding = 0, .resource = sourcePassRef->sampledColorOutput(sampler)},
@@ -300,214 +223,369 @@ protected:
 
 private:
   const RasterRenderPass *sourcePassRef = nullptr;
-
-  void validateSourcePass() const {
-    if (sourcePassRef == nullptr) {
-      throw std::runtime_error("PostProcessPass requires a source pass");
-    }
-  }
 };
-```
 
-## What This Pass Owns
+class FullscreenPostProcessApp {
+public:
+  void run() {
+    initWindow();
+    initVulkan();
+    mainLoop();
+    cleanup();
+  }
 
-`PostProcessPass` does not own:
+private:
+  AppWindow window;
+  VulkanBackend backend;
+  BackendConfig config{
+      .appName = "Fullscreen Post Process",
+      .maxFramesInFlight = MAX_FRAMES_IN_FLIGHT,
+  };
 
-- mesh animation data
-- material data
-- per-object descriptors
-
-It only owns the logic needed to:
-
-1. declare which sampled images it expects
-2. resolve those images from a source pass
-3. draw a fullscreen mesh using a fullscreen shader
-
-That is the main abstraction `FullscreenRenderPass` is meant to teach.
-
-## Step 6: Add a Fullscreen Quad Mesh
-
-Inside `TriangleApp`, add a fullscreen quad mesh member:
-
-```cpp
-  FullscreenMesh fullscreenQuadMesh;
-```
-
-Also add a pointer for the new pass:
-
-```cpp
-  PostProcessPass *postProcessPass = nullptr;
-```
-
-So the relevant members become:
-
-```cpp
   PassRenderer renderer;
   VertexMesh triangleMesh;
-  FullscreenMesh fullscreenQuadMesh;
+  FullscreenMesh fullscreenQuad;
   std::vector<RenderItem> renderItems;
-  TrianglePass *trianglePass = nullptr;
-  PostProcessPass *postProcessPass = nullptr;
-```
+  OffscreenTrianglePass *sourcePass = nullptr;
+  FullscreenEffectPass *effectPass = nullptr;
 
-## Step 7: Build the Fullscreen Quad
+  DeviceContext &deviceContext() { return backend.device(); }
+  SwapchainContext &swapchainContext() { return backend.swapchain(); }
+  CommandContext &commandContext() { return backend.commands(); }
 
-In `initVulkan()`, after creating the triangle mesh, build the fullscreen quad:
+  void initWindow() {
+    window.create(WINDOW_WIDTH, WINDOW_HEIGHT, "Fullscreen Post Process");
+  }
 
-```cpp
-    fullscreenQuadMesh = buildFullscreenQuadMesh();
-    fullscreenQuadMesh.createVertexBuffer(commandContext(), deviceContext());
-    fullscreenQuadMesh.createIndexBuffer(commandContext(), deviceContext());
-```
+  void initVulkan() {
+    backend.initialize(window, config);
 
-This gives the fullscreen pass something to draw.
+    triangleMesh.setGeometry(
+        {
+            Vertex{{0.0f, -0.6f, 0.0f}, {1.0f, 0.2f, 0.2f}, {0.5f, 1.0f}},
+            Vertex{{0.6f, 0.6f, 0.0f}, {0.2f, 1.0f, 0.2f}, {1.0f, 0.0f}},
+            Vertex{{-0.6f, 0.6f, 0.0f}, {0.2f, 0.4f, 1.0f}, {0.0f, 0.0f}},
+        },
+        {0, 1, 2});
 
-## Step 8: Create Both Passes in Order
+    triangleMesh.createVertexBuffer(commandContext(), deviceContext());
+    triangleMesh.createIndexBuffer(commandContext(), deviceContext());
 
-Still inside `initVulkan()`, keep the `TrianglePass` creation, but then create the post-process pass after it:
+    fullscreenQuad = buildFullscreenQuadMesh();
+    fullscreenQuad.createVertexBuffer(commandContext(), deviceContext());
+    fullscreenQuad.createIndexBuffer(commandContext(), deviceContext());
 
-```cpp
-    auto trianglePassLocal = std::make_unique<TrianglePass>(
+    auto sourcePassLocal = std::make_unique<OffscreenTrianglePass>(PipelineSpec{
+        .shaderPath = "resources/shaders/offscreen_triangle_pass.spv",
+        .cullMode = vk::CullModeFlagBits::eNone,
+        .enableDepthTest = false,
+        .enableDepthWrite = false,
+    });
+
+    sourcePass = sourcePassLocal.get();
+
+    auto effectPassLocal = std::make_unique<FullscreenEffectPass>(
         PipelineSpec{
-            .shaderPath = ASSET_PATH + "/shaders/triangle_pass.spv",
+            .shaderPath = "resources/shaders/fullscreen_effect_pass.spv",
             .cullMode = vk::CullModeFlagBits::eNone,
             .enableDepthTest = false,
             .enableDepthWrite = false,
         },
-        MAX_FRAMES_IN_FLIGHT);
+        MAX_FRAMES_IN_FLIGHT, sourcePass);
 
-    trianglePass = trianglePassLocal.get();
+    effectPass = effectPassLocal.get();
 
-    auto postProcessPassLocal = std::make_unique<PostProcessPass>(
-        PipelineSpec{
-            .shaderPath = ASSET_PATH + "/shaders/post_process_pass.spv",
-            .cullMode = vk::CullModeFlagBits::eNone,
-            .enableDepthTest = false,
-            .enableDepthWrite = false,
-        },
-        MAX_FRAMES_IN_FLIGHT, trianglePass);
-
-    postProcessPass = postProcessPassLocal.get();
-
-    renderer.addPass(std::move(trianglePassLocal));
-    renderer.addPass(std::move(postProcessPassLocal));
+    renderer.addPass(std::move(sourcePassLocal));
+    renderer.addPass(std::move(effectPassLocal));
     renderer.initialize(deviceContext(), swapchainContext());
-```
 
-## Why the Order Matters
-
-The pass order inside `PassRenderer` is the frame order.
-
-So the renderer must do:
-
-1. record `TrianglePass`
-2. record `PostProcessPass`
-
-That is why the source pass is added first.
-
-## Step 9: Add a Second `RenderItem`
-
-The triangle still needs one render item.
-
-But the fullscreen pass also needs one render item, using the fullscreen quad mesh.
-
-Replace the old single-item list with:
-
-```cpp
     renderItems = {
         RenderItem{
             .mesh = &triangleMesh,
-            .descriptorBindings = nullptr,
-            .targetPass = trianglePass,
+            .targetPass = sourcePass,
         },
         RenderItem{
-            .mesh = &fullscreenQuadMesh,
-            .descriptorBindings = nullptr,
-            .targetPass = postProcessPass,
+            .mesh = &fullscreenQuad,
+            .targetPass = effectPass,
         },
     };
+  }
+
+  void drawFrame() {
+    auto frameState = backend.beginFrame(window);
+    if (!frameState.has_value()) {
+      backend.recreateSwapchain(window);
+      renderer.recreate(deviceContext(), swapchainContext());
+      return;
+    }
+
+    renderer.record(commandContext().commandBuffer(frameState->frameIndex),
+                    swapchainContext(), renderItems, frameState->frameIndex,
+                    frameState->imageIndex);
+
+    if (backend.endFrame(*frameState, window)) {
+      backend.recreateSwapchain(window);
+      renderer.recreate(deviceContext(), swapchainContext());
+    }
+  }
+
+  void mainLoop() {
+    while (!window.shouldClose()) {
+      window.pollEvents();
+      drawFrame();
+    }
+
+    backend.waitIdle();
+  }
+
+  void cleanup() { window.destroy(); }
+};
+
+} // namespace
+
+int main() {
+  try {
+    FullscreenPostProcessApp app;
+    app.run();
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << std::endl;
+    return EXIT_FAILURE;
+  }
+
+  return EXIT_SUCCESS;
+}
 ```
 
-This is an important part of the top-level mental model:
+## Step 5: Understand the source pass
 
-- the triangle render item goes only to `TrianglePass`
-- the fullscreen quad render item goes only to `PostProcessPass`
-
-Both are still just `RenderItem`s routed by `targetPass`.
-
-## Step 10: Keep the Existing Time Update
-
-The animated triangle pass still needs elapsed time each frame.
-
-So keep this in `drawFrame()` before `renderer.record(...)`:
+The first pass is:
 
 ```cpp
-    const auto now = std::chrono::steady_clock::now();
-    const float elapsedSeconds =
-        std::chrono::duration<float>(now - startTime).count();
-
-    trianglePass->setElapsedTime(elapsedSeconds);
+class OffscreenTrianglePass : public SceneRenderPass
 ```
 
-Nothing extra is needed for the fullscreen pass because it has no uniforms or push constants in this example.
+Its job is only to render a triangle into an offscreen image.
 
-## Step 11: Build and Run
+The important configuration is:
+
+```cpp
+RasterPassAttachmentConfig{
+    .useColorAttachment = true,
+    .useDepthAttachment = false,
+    .useMsaaColorAttachment = false,
+    .resolveToSwapchain = false,
+    .useSwapchainColorAttachment = false,
+    .colorAttachments = {{.name = "sceneColor",
+                          .format = RasterAttachmentFormat::RGBA8,
+                          .sampled = true}},
+}
+```
+
+This means:
+
+- do create a color attachment
+- do not write to the swapchain
+- do make that color attachment sampleable by another pass
+
+That last part is the key. The image produced by this pass is not the final screen output. It becomes an input for the next pass.
+
+## Step 6: Understand the fullscreen pass
+
+The second pass is:
+
+```cpp
+class FullscreenEffectPass : public FullscreenRenderPass
+```
+
+Its job is:
+
+- sample the offscreen image from the first pass
+- draw a fullscreen quad
+- write the final result to the swapchain
+
+The important configuration is:
+
+```cpp
+RasterPassAttachmentConfig{
+    .useColorAttachment = true,
+    .useDepthAttachment = false,
+    .useMsaaColorAttachment = false,
+    .resolveToSwapchain = false,
+    .useSwapchainColorAttachment = true,
+}
+```
+
+This means the fullscreen pass is the presentation pass.
+
+## Step 7: Declare the fullscreen sampled input
+
+`FullscreenRenderPass` needs to know what sampled images it expects.
+
+That is why the pass overrides:
+
+```cpp
+std::vector<FullscreenImageInputBinding> imageInputBindings() const override {
+  return {{.binding = 0}};
+}
+```
+
+This declares:
+
+- one sampled image
+- bound at descriptor binding `0`
+
+## Step 8: Connect the source pass output to the fullscreen pass input
+
+This is the most important method in the fullscreen pass:
+
+```cpp
+std::vector<PassImageBinding>
+resolveImageBindings(const vk::raii::Sampler &sampler) const override {
+  return {
+      {.binding = 0, .resource = sourcePassRef->sampledColorOutput(sampler)},
+  };
+}
+```
+
+This is where the abstraction becomes useful.
+
+You do not manually create descriptor sets for the fullscreen texture input. Instead:
+
+1. the source pass exposes a sampled output
+2. the fullscreen pass asks for that sampled output
+3. `FullscreenRenderPass` internally builds and binds the descriptor set
+
+That is the core idea of this abstraction.
+
+## Step 9: Use the correct vertex layout for the fullscreen quad
+
+The fullscreen pass is not drawing a normal `VertexMesh`.
+It is drawing a `FullscreenMesh`.
+
+That is why the pass overrides:
+
+```cpp
+VertexInputLayoutSpec vertexInputLayout() const override {
+  auto attrs = FullscreenVertex::getAttributeDescriptions();
+  return VertexInputLayoutSpec{
+      .bindings = {FullscreenVertex::getBindingDescription()},
+      .attributes = {attrs.begin(), attrs.end()},
+  };
+}
+```
+
+Without that override, the pass would use the default `Vertex` layout, which is wrong for the fullscreen quad.
+
+## Step 10: Build the fullscreen quad
+
+The source pass uses the triangle mesh:
+
+```cpp
+triangleMesh.setGeometry(...);
+```
+
+The fullscreen pass uses a helper:
+
+```cpp
+fullscreenQuad = buildFullscreenQuadMesh();
+fullscreenQuad.createVertexBuffer(commandContext(), deviceContext());
+fullscreenQuad.createIndexBuffer(commandContext(), deviceContext());
+```
+
+This gives you a ready-to-draw fullscreen quad with positions and UVs.
+
+## Step 11: Add the passes in the correct order
+
+The order matters:
+
+```cpp
+renderer.addPass(std::move(sourcePassLocal));
+renderer.addPass(std::move(effectPassLocal));
+```
+
+Why?
+
+Because the effect pass depends on the output of the source pass.
+
+The source pass must render first.
+
+## Step 12: Route the correct mesh to each pass
+
+There are two `RenderItem`s:
+
+```cpp
+renderItems = {
+    RenderItem{
+        .mesh = &triangleMesh,
+        .targetPass = sourcePass,
+    },
+    RenderItem{
+        .mesh = &fullscreenQuad,
+        .targetPass = effectPass,
+    },
+};
+```
+
+This is important:
+
+- the triangle goes to the source pass
+- the fullscreen quad goes to the fullscreen effect pass
+
+So each pass draws different geometry.
+
+## Step 13: Understand what happens each frame
+
+Each frame:
+
+1. the source pass renders the triangle into an offscreen sampled image
+2. the fullscreen pass samples that image
+3. the fullscreen quad applies grayscale + gradient
+4. the result is written to the swapchain
+
+This is the first example where one pass feeds another pass through a sampled image.
+
+## Step 14: Build and run
 
 ```bash
 cmake -S . -B build
-cmake --build build
+cmake --build build -j4
 ./build/Abstracto
 ```
 
-You should see a grayed animated triangle with a full-screen multi-colored background:
-
-![post-processing-triangle](https://github.com/user-attachments/assets/e8e44f7a-b1e5-400e-a651-f7def39041df)
-
-If `slangc` is not installed, compile the new shader manually:
+If `slangc` is not installed, compile the shaders manually:
 
 ```bash
-slangc assets/shaders/post_process_pass.slang \
+slangc resources/shaders/offscreen_triangle_pass.slang \
   -target spirv \
   -profile glsl_450 \
   -emit-spirv-directly \
-  -o assets/shaders/post_process_pass.spv
+  -o resources/shaders/offscreen_triangle_pass.spv
+
+slangc resources/shaders/fullscreen_effect_pass.slang \
+  -target spirv \
+  -profile glsl_450 \
+  -emit-spirv-directly \
+  -o resources/shaders/fullscreen_effect_pass.spv
 ```
 
 Then build again.
 
-## What Just Happened
+## What you built
 
-### `TrianglePass` Became a Source Pass
+You now have:
 
-The triangle pass still draws the animated mesh.
+- a source pass rendering to an offscreen sampled image
+- a fullscreen pass derived from `FullscreenRenderPass`
+- one sampled pass-to-pass image dependency
+- a post-process that applies grayscale conversion and a UV-based gradient
 
-But it no longer presents directly.
+## Mental model recap
 
-Instead, it writes to a sampled offscreen color image that later passes can consume.
-
-### `PostProcessPass` Is a Consumer Pass
-
-The fullscreen pass:
-
-- resolves one sampled image from a source pass
-- binds that image automatically through `FullscreenRenderPass`
-- draws a fullscreen quad
-- writes the final result to the swapchain
-
-### `PassRenderer` Still Owns the Whole Frame
-
-The frame flow is now:
-
-1. acquire swapchain image
-2. record `TrianglePass`
-3. record `PostProcessPass`
-4. present
-
-That is the key mental model.
-
-### Full code
-
-Check out the branch: `tutorial-fullscreen-post-process`.
+- `SceneRenderPass` is good for drawing scene geometry
+- `FullscreenRenderPass` is good for image-space post-processing
+- one pass can expose a sampled output
+- another pass can consume that output without manual descriptor plumbing in app code
+- `PassRenderer` runs the whole chain in sequence
 
 ## What's next?
 
@@ -516,27 +594,39 @@ Well, this project already has a lot in it, and I’m just one guy who likes to 
 <details>
 <summary>Click here to see all the features so far</summary>
 
-- Vulkan backend with windowing, swapchain management, command submission, and frame sync
-- High-level render-pass abstractions like `SceneRenderPass`, `UniformSceneRenderPass`, and `FullscreenRenderPass`
-- A pass graph driven by `PassRenderer`
-- Direct swapchain rendering and offscreen sampled render targets
-- Slang shader compilation to SPIR-V
-- Mesh support for the default vertex format and fullscreen quads
-- OBJ and glTF model loading
-- Material and texture binding
-- Geometry / G-buffer rendering
-- Fullscreen lighting, PBR, tone mapping, and debug presentation passes
-- Push constants and pass-owned uniform buffers
-- HDR environment lighting with baked IBL resources
-- Environment, irradiance, and prefiltered cubemaps plus BRDF LUT support
-- Cubemap, texture, and sampler utilities
-- ImGui tooling for materials, lighting, tonemapping, transforms, camera, and output debugging
-- A growing set of sample assets and tutorial-sized examples
+- Vulkan window, device, swapchain, command-buffer, and frame-sync bootstrap
+- Separated backend contexts for instance, surface, device, swapchain, commands, and synchronization
+- Pass-based renderer architecture
+- Reusable render-pass abstractions:
+  - `RenderPass`
+  - `RasterRenderPass`
+  - `SceneRenderPass`
+  - `UniformSceneRenderPass`
+  - `FullscreenRenderPass`
+- Pass chaining with `PassRenderer`
+- Offscreen render targets that can be sampled by later passes
+- Pass-owned uniform buffers
+- Pass-owned sampled image bindings
+- Optional push constants in passes
+- Mesh GPU upload and draw submission through `RenderItem`
+- Fullscreen quad mesh helper
+- Texture loading and sampler abstractions
+- Material descriptor bindings
+- Image-based lighting resources and baking support
+- Geometry pass
+- Shadow pass
+- Fullscreen lighting pass
+- PBR pass
+- Tonemap pass
+- Debug present pass
+- Debug overlay pass
+- ImGui pass
+- Renderer-side debug visualization for light markers
+- Renderer-side skin palette bindings and skinning-related draw data
+- Slang shader pipeline with checked-in SPIR-V outputs
 
 </details>
 
-The `main` branch will always keep a `main.cpp` that acts like a real app using the renderer and showcasing the latest features, so if you want to learn more about how everything works, the best thing to do is read that file and then follow the abstractions downward until you feel satisfied with your understanding.
-
-I honestly don’t know exactly what I’ll build next, because this project is meant to be an isolated renderer that I can eventually just plug into another project. At some point I’ll feel "done enough" with the renderer and move on to other parts of game development.
+I honestly don’t know exactly what I’ll build next, because this project is meant to be an isolated renderer that I can eventually just plug into another project. At some point, I’ll feel "done enough" with the renderer and move on to other parts of game development.
 
 Physics is probably next.
