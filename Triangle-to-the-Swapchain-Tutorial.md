@@ -337,3 +337,5 @@ You now have:
 - `RenderItem.targetPass` routes geometry into a specific pass
 
 This is one of the simplest examples of what `Abstracto` is for: keeping Vulkan explicit, but organizing the renderer into reusable layers you can study one at a time.
+
+Next: [Animated Triangle with a Pass‐Owned Uniform or Push Constant](https://github.com/MerliMejia/Abstracto/wiki/Animated-Triangle-with-a-Pass%E2%80%90Owned-Uniform-or-Push-Constant)
